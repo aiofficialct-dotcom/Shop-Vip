@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Admin</title>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="common.js"></script>
+<style>
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+nav button[aria-pressed=true]{background:#e5338a;color:#fff;border-color:#e5338a}
+.save{position:sticky;bottom:12px}
+</style>
+</head>
+<body>
+<main><div class="row"><h2 style="margin:0">Admin</h2><button id="out" hidden>Log out</button></div><nav id="tabs" hidden></nav><div id="view"></div></main>
+<script>
+let me=null,tab='orders',filter='pending',q='',data={orders:{},packs:{},config:{}};
+const tabs={orders:'📦 Orders',packs:'💎 Packages',pay:'💳 Payments',home:'🖼️ Banners & text'};
+let listening=false;
+
+auth.onAuthStateChanged(async u=>{
+  me=u;$('out').hidden=!u;$('tabs').hidden=true;
+  if(!u)return loginView();
+  const s=await db.ref('admins/'+u.uid).get();
+  if(s.val()!==true){$('view').textContent='';$('view').append(el('p',{textContent:'This account is not an admin.'}),el('p',{className:'sel',textContent:'Your UID: '+u.uid}),el('small',{textContent:'Add this UID in Firebase Console > Realtime Database under admins, with value true.'}));return}
+  $('tabs').hidden=false;
+  if(!listening){listening=true;
+    for(const k of ['orders','packs','config'])db.ref(k).on('value',s=>{data[k]=s.val()||{};if(!typing())draw()});}
+  draw();
+});
+$('out').onclick=()=>auth.signOut();
+const typing=()=>['INPUT','TEXTAREA'].includes(document.activeElement?.tagName);
+
+function loginView(){
+  const v=$('view');v.textContent='';
+  const email=el('input',{type:'email'}),pass=el('input',{type:'password'});
+  v.append(el('div',{className:'panel'},field('Email',email),field('Password',pass),el('button',{className:'go',textContent:'Sign in',onclick:()=>auth.signInWithEmailAndPassword(email.value.trim(),pass.value).catch(()=>warn('Wrong email or password'))})));
+}
+function draw(){
+  if(!me)return;
+  const t=$('tabs');t.textContent='';
+  Object.entries(tabs).forEach(([k,n])=>{const b=el('button',{textContent:n,onclick:()=>{tab=k;draw()}});b.setAttribute('aria-pressed',k===tab);t.append(b)});
+  const v=$('view');v.textContent='';
+  ({orders:ordersTab,packs:packsTab,pay:payTab,home:homeTab}[tab])(v);
+}
+const sure=(text,fn)=>{const b=el('button',{className:'go',textContent:text});b.onclick=()=>{if(b.dataset.s)fn();else{b.dataset.s=1;b.textContent='Tap again'}};return b};
+const bind=(ref,key,label,type)=>{const i=el('input',{type:type||'text',value:data_get(ref,key)??''});i.onchange=()=>db.ref(ref).update({[key]:type==='number'?Math.max(0,Math.floor(+i.value)||0):i.value.trim()}).then(()=>warn('Saved'),()=>warn('Not saved'));return field(label,i)};
+const data_get=(ref,key)=>ref.split('/').reduce((o,k)=>o&&o[k],data)?.[key];
+
+function ordersTab(v){
+  const all=[];Object.entries(data.orders).forEach(([u,os])=>Object.entries(os).forEach(([id,o])=>all.push({u,id,...o})));
+  all.sort((a,b)=>b.at-a.at);
+  const s=el('input',{className:'uid',value:q,placeholder:'Order ID, UID or transaction ID'});
+  s.oninput=()=>{q=s.value;list.textContent='';fill()};
+  const f=el('div',{className:'grid'},...[['pending','Pending'],['all','All']].map(([k,n])=>{const b=el('button',{textContent:n,onclick:()=>{filter=k;draw()}});if(k===filter)b.className='go';return b}));
+  const list=el('div',{});
+  const fill=()=>{
+    const Q=q.trim().toUpperCase();
+    const res=all.filter(o=>Q?[o.no,o.gameUid,o.trx].some(x=>String(x).toUpperCase().includes(Q)):(filter==='all'||o.status==='pending'));
+    if(!res.length)list.append(el('p',{textContent:Q?'No orders found':'No new orders'}));
+    res.forEach(o=>{
+      const c=el('div',{className:'panel'},el('b',{textContent:o.no+' · '+o.pack}),
+        el('div',{className:'row'},el('span',{},'UID: ',el('span',{className:'sel',textContent:o.gameUid})),el('button',{className:'mini',textContent:'📋 Copy',onclick:()=>navigator.clipboard?.writeText(o.gameUid).then(()=>warn('Copied'),()=>{})})),
+        el('div',{textContent:o.dm+' Diamonds · ৳'+o.price}),
+        el('div',{textContent:o.method+' · sent from: '+o.sender}),
+        el('div',{},'TrxID: ',el('span',{className:'sel',textContent:o.trx})),
+        el('div',{textContent:'Ordered: '+when(o.at)}));
+      if(o.status==='pending'){
+        c.append(sure('Complete (payment verified, diamonds sent)',()=>db.ref(`orders/${o.u}/${o.id}`).update({status:'done',doneAt:firebase.database.ServerValue.TIMESTAMP})),
+                 sure('Reject',()=>db.ref(`orders/${o.u}/${o.id}`).update({status:'rejected',doneAt:firebase.database.ServerValue.TIMESTAMP})));
+      }else c.append(el('div',{className:'st '+(o.status==='done'?'done':'no'),textContent:(o.status==='done'?'✅ Completed: ':'❌ Rejected: ')+when(o.doneAt)}));
+      list.append(c)});
+  };
+  fill();v.append(s,f,list);
+}
+
+function packsTab(v){
+  v.append(el('button',{className:'go',textContent:'+ New package',onclick:()=>db.ref('packs').push({name:'New package',dm:100,price:100})}));
+  Object.keys(data.packs).forEach(id=>v.append(el('div',{className:'panel'},
+    bind('packs/'+id,'name','Name'),bind('packs/'+id,'dm','Diamonds','number'),bind('packs/'+id,'price','Price (BDT)','number'),
+    sure('Delete',()=>db.ref('packs/'+id).remove()))));
+}
+
+function payTab(v){
+  v.append(el('div',{className:'row'},el('h3',{textContent:'Payment methods'}),el('button',{textContent:'➕',onclick:()=>db.ref('config/payments').push({name:'New',num:''})})));
+  const pm=data.config.payments||{};
+  Object.keys(pm).forEach(id=>{
+    const p=pm[id],box=el('div',{className:'panel'},bind('config/payments/'+id,'name','Name'),bind('config/payments/'+id,'num','Number'));
+    box.append(field('Logo image',pickImage(400,img=>db.ref('config/payments/'+id).update({img}).then(()=>warn('Image saved')))));
+    if(p.img)box.append(el('img',{className:'prev',src:p.img,alt:''}));
+    box.append(sure('Delete',()=>db.ref('config/payments/'+id).remove()));v.append(box);
+  });
+  const t=el('textarea',{rows:4,value:data.config.terms||''});t.onchange=()=>db.ref('config').update({terms:t.value}).then(()=>warn('Saved'));
+  v.append(el('h3',{textContent:'Payment instructions'}),field('Shown to buyers below the number (can be empty)',t));
+}
+
+function homeTab(v){
+  const t=el('textarea',{rows:3,value:data.config.ticker||''});t.onchange=()=>db.ref('config').update({ticker:t.value}).then(()=>warn('Saved'));
+  v.append(field('Scrolling text',t),el('button',{className:'go',textContent:'+ New banner',onclick:()=>db.ref('config/banners').push({img:'',link:''})}));
+  const bs=data.config.banners||{};
+  Object.keys(bs).forEach(id=>{
+    const b=bs[id],box=el('div',{className:'panel'});
+    box.append(field('Banner image (wide)',pickImage(720,img=>db.ref('config/banners/'+id).update({img}).then(()=>warn('Image saved')))));
+    if(b.img)box.append(el('img',{className:'prev',src:b.img,alt:''}));
+    box.append(bind('config/banners/'+id,'link','Video link (https://…)'),sure('Delete',()=>db.ref('config/banners/'+id).remove()));v.append(box);
+  });
+}
+</script>
+</body>
+</html>
